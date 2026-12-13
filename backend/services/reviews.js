@@ -8,9 +8,8 @@ const verifyToken = async (req) => {
     }
     const token = authHeader.split(' ')[1];
     const { data: { user }, error } = await supabase.auth.getUser(token);
-    if (error) throw new Error('Unauthorized: Invalid token');
+    if (error || !user) throw new Error('Unauthorized: Invalid token');
 
-    // Query the users table to get the custom role
     const { data: userData, error: userError } = await supabase
         .from('users')
         .select('role')
@@ -31,19 +30,22 @@ async function createReview(req, res) {
             throw new Error('Unauthorized: Only buyers can create reviews');
         }
 
-        if (!product_id || !rating || rating < 1 || rating > 5) {
-            throw new Error('Invalid input: product_id and rating (1-5) are required');
+        const numericRating = Number(rating);
+        if (!product_id || !Number.isInteger(numericRating) || numericRating < 1 || numericRating > 5) {
+            throw new Error('Invalid input: product_id and integer rating (1-5) are required');
         }
 
-        const { data: orderExists } = await supabase
+        // Use limit(1).maybeSingle() so repeat buyers with multiple delivered orders are not blocked
+        const { data: orderExists, error: orderError } = await supabase
             .from('orders')
             .select('id')
             .eq('buyer_id', user.id)
             .eq('product_id', product_id)
             .eq('status', 'Delivered')
-            .single();
+            .limit(1)
+            .maybeSingle();
 
-        if (!orderExists) {
+        if (orderError || !orderExists) {
             throw new Error('Unauthorized: You can only review products you have purchased and received');
         }
 
@@ -52,7 +54,8 @@ async function createReview(req, res) {
             .select('id')
             .eq('buyer_id', user.id)
             .eq('product_id', product_id)
-            .single();
+            .limit(1)
+            .maybeSingle();
 
         if (existingReview) {
             throw new Error('You have already reviewed this product');
@@ -63,8 +66,8 @@ async function createReview(req, res) {
             .insert({
                 product_id,
                 buyer_id: user.id,
-                rating: Number(rating),
-                comment: comment || '',
+                rating: numericRating,
+                comment: (comment || '').trim(),
             })
             .select('*, buyer:users!buyer_id(name)')
             .single();
@@ -103,7 +106,7 @@ async function getReviews(req, res) {
             .order('created_at', { ascending: false });
         if (error) throw error;
 
-        const normalizedData = data.map((review) => ({
+        const normalizedData = (data || []).map((review) => ({
             id: review.id || '',
             product_id: review.product_id || '',
             buyer_id: review.buyer_id || '',

@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { API_URL } from '../utils/api';
 
 const ForgotPassword: React.FC = () => {
     const [email, setEmail] = useState('');
@@ -15,7 +16,7 @@ const ForgotPassword: React.FC = () => {
 
         try {
             const redirectTo = `${window.location.origin}/reset-password`;
-            const response = await fetch('http://localhost:3001/api/auth/reset-password', {
+            const response = await fetch(`${API_URL}/api/auth/reset-password`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ email, redirectTo }),

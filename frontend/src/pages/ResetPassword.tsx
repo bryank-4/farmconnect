@@ -8,32 +8,76 @@ const ResetPassword: React.FC = () => {
     const [confirmPassword, setConfirmPassword] = useState('');
     const [message, setMessage] = useState('');
     const [error, setError] = useState('');
-    const [loading, setLoading] = useState(true); // Start as true to indicate session check
+    const [loading, setLoading] = useState(true);
+    const [hasSession, setHasSession] = useState(false);
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirmPassword, setShowConfirmPassword] = useState(false);
     const [searchParams] = useSearchParams();
     const navigate = useNavigate();
 
     useEffect(() => {
-        const token = searchParams.get('token');
-        if (!token) {
-            setError('Invalid or expired reset link. Please request a new password reset.');
-            setLoading(false);
-            return;
-        }
+        let isMounted = true;
 
-        // Listen for auth state changes to detect session
-        const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
-            if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN') {
-                if (!session) {
-                    setError('Invalid or expired reset link. Please request a new password reset.');
+        const verifyRecoverySession = async () => {
+            try {
+                // Support PKCE flow (?code=...) as well as implicit hash flow (#access_token=...&type=recovery)
+                const code = searchParams.get('code');
+                if (code) {
+                    const { data, error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
+                    if (!isMounted) return;
+                    if (exchangeError || !data.session) {
+                        setError('Invalid or expired reset link. Please request a new password reset.');
+                    } else {
+                        setHasSession(true);
+                    }
+                    setLoading(false);
+                    return;
                 }
+
+                const { data: { session } } = await supabase.auth.getSession();
+                if (!isMounted) return;
+                if (session) {
+                    setHasSession(true);
+                    setLoading(false);
+                } else {
+                    // Wait briefly for hash fragment processing via onAuthStateChange
+                    const hashHasRecovery =
+                        window.location.hash.includes('type=recovery') ||
+                        window.location.hash.includes('access_token=');
+                    if (!hashHasRecovery) {
+                        setError('Invalid or expired reset link. Please request a new password reset.');
+                        setLoading(false);
+                    }
+                }
+            } catch {
+                if (isMounted) {
+                    setError('Invalid or expired reset link. Please request a new password reset.');
+                    setLoading(false);
+                }
+            }
+        };
+
+        const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+            if (!isMounted) return;
+            if (event === 'PASSWORD_RECOVERY' || (event === 'SIGNED_IN' && session)) {
+                setHasSession(true);
+                setError('');
                 setLoading(false);
+            } else if (event === 'INITIAL_SESSION' && !session) {
+                const hashHasRecovery =
+                    window.location.hash.includes('type=recovery') ||
+                    window.location.hash.includes('access_token=');
+                if (!hashHasRecovery && !searchParams.get('code')) {
+                    setError('Invalid or expired reset link. Please request a new password reset.');
+                    setLoading(false);
+                }
             }
         });
 
-        // Cleanup listener on unmount
+        verifyRecoverySession();
+
         return () => {
+            isMounted = false;
             authListener.subscription.unsubscribe();
         };
     }, [searchParams]);
@@ -43,6 +87,12 @@ const ResetPassword: React.FC = () => {
         setLoading(true);
         setError('');
         setMessage('');
+
+        if (!hasSession) {
+            setError('Your reset session has expired. Please request a new password reset.');
+            setLoading(false);
+            return;
+        }
 
         if (password !== confirmPassword) {
             setError('Passwords do not match.');
@@ -123,13 +173,13 @@ const ResetPassword: React.FC = () => {
                                     placeholder="••••••••"
                                     required
                                     minLength={6}
-                                    disabled={loading}
+                                    disabled={loading || !hasSession}
                                 />
                                 <button
                                     type="button"
                                     className="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-gray-600"
                                     onClick={() => setShowPassword(!showPassword)}
-                                    disabled={loading}
+                                    disabled={loading || !hasSession}
                                 >
                                     {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
                                 </button>
@@ -146,13 +196,13 @@ const ResetPassword: React.FC = () => {
                                     placeholder="••••••••"
                                     required
                                     minLength={6}
-                                    disabled={loading}
+                                    disabled={loading || !hasSession}
                                 />
                                 <button
                                     type="button"
                                     className="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-gray-600"
                                     onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                                    disabled={loading}
+                                    disabled={loading || !hasSession}
                                 >
                                     {showConfirmPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
                                 </button>
@@ -162,7 +212,7 @@ const ResetPassword: React.FC = () => {
                     <button
                         type="submit"
                         className="w-full bg-green-600 text-white p-3 rounded hover:bg-green-700 disabled:bg-green-400"
-                        disabled={loading}
+                        disabled={loading || !hasSession}
                     >
                         {loading ? (
                             <span className="flex items-center justify-center">

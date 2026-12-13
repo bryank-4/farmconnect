@@ -11,6 +11,7 @@ const Signup: React.FC = () => {
     const [location, setLocation] = useState('');
     const [phoneNumber, setPhoneNumber] = useState('');
     const [error, setError] = useState('');
+    const [successMessage, setSuccessMessage] = useState('');
     const [loading, setLoading] = useState(false);
     const [showPassword, setShowPassword] = useState(false);
     const [searchParams] = useSearchParams();
@@ -29,32 +30,54 @@ const Signup: React.FC = () => {
         e.preventDefault();
         setLoading(true);
         setError('');
+        setSuccessMessage('');
 
         try {
-            const { data: { user }, error: signUpError } = await supabase.auth.signUp({
+            const safeRole = role === 'Farmer' ? 'Farmer' : 'Buyer';
+            const { data: { user, session }, error: signUpError } = await supabase.auth.signUp({
                 email,
                 password,
+                options: {
+                    data: {
+                        role: safeRole,
+                        name,
+                        location,
+                        phone_number: phoneNumber,
+                    },
+                },
             });
+
             if (signUpError) {
                 setError(signUpError.message);
                 setLoading(false);
                 return;
             }
-            if (user) {
-                const { error: insertError } = await supabase.from('users').insert({
-                    id: user.id,
-                    email,
-                    role,
-                    name,
-                    location,
-                    phone_number: phoneNumber,
-                });
-                if (insertError) {
-                    setError(insertError.message);
+
+            // If email confirmation is disabled, session is immediately available — ensure profile is synced
+            if (user && session) {
+                const { error: upsertError } = await supabase
+                    .from('users')
+                    .upsert(
+                        {
+                            id: user.id,
+                            email,
+                            role: safeRole,
+                            name,
+                            location,
+                            phone_number: phoneNumber,
+                        },
+                        { onConflict: 'id' }
+                    );
+                if (upsertError) {
+                    setError(upsertError.message);
                     setLoading(false);
-                } else {
-                    window.location.href = '/';
+                    return;
                 }
+                window.location.href = '/';
+            } else {
+                // Email confirmation required; DB trigger already created public.users row
+                setSuccessMessage('Account created! Please check your email to confirm your account before signing in.');
+                setLoading(false);
             }
         } catch (err) {
             setError('An unexpected error occurred. Please try again.');
@@ -75,6 +98,12 @@ const Signup: React.FC = () => {
                 {error && (
                     <div className="bg-red-50 border-l-4 border-red-500 p-4">
                         <p className="text-sm text-red-700">{error}</p>
+                    </div>
+                )}
+
+                {successMessage && (
+                    <div className="bg-green-50 border-l-4 border-green-500 p-4">
+                        <p className="text-sm text-green-700">{successMessage}</p>
                     </div>
                 )}
 

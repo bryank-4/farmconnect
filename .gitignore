@@ -30,3 +30,6 @@ dist/
 build/
 node_modules/
 frontend/.env
+backup.sql
+*.backup.gz
+temp_auth.txt

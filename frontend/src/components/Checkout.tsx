@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../utils/supabase';
+import { API_URL } from '../utils/api';
 import { toast } from 'react-toastify';
 
 interface BillingDetails {
@@ -23,6 +24,7 @@ const Checkout: React.FC = () => {
     const { cart, clearCart } = useCart();
     const { user } = useAuth();
     const navigate = useNavigate();
+    const [submitting, setSubmitting] = useState(false);
     const [billingDetails, setBillingDetails] = useState<BillingDetails>({
         fullName: '',
         location: '',
@@ -91,19 +93,19 @@ const Checkout: React.FC = () => {
         fetchProductDetails();
     }, [cart]);
 
-    // Validate and format phone number
     const formatPhoneNumber = (phone: string): string => {
-        let cleaned = phone.replace(/\D/g, ''); // Remove non-digits
-        if (cleaned.startsWith('0') && cleaned.length > 1) {
-            cleaned = '254' + cleaned.slice(1); // Convert 07XXXXXXX to 2547XXXXXXX
+        let cleaned = phone.replace(/\D/g, '');
+        if (cleaned.startsWith('0') && cleaned.length === 10) {
+            cleaned = '254' + cleaned.slice(1);
         }
         if (cleaned.startsWith('254') && cleaned.length === 12) {
             return cleaned;
         }
-        return ''; // Invalid format
+        return '';
     };
 
     const handleCheckout = async () => {
+        if (submitting) return;
         if (!user) {
             toast.error('Please log in to complete your purchase');
             navigate('/login');
@@ -115,76 +117,79 @@ const Checkout: React.FC = () => {
             return;
         }
 
-        // Validate and format phone number
         const formattedPhoneNumber = formatPhoneNumber(billingDetails.phoneNumber);
         if (!formattedPhoneNumber) {
             toast.error('Please enter a valid phone number (e.g., 07XXXXXXXX or 2547XXXXXXXX)');
             return;
         }
 
+        setSubmitting(true);
         try {
-            // Create orders for each cart item with order_amount
-            const ordersToInsert = cart.map(item => ({
-                buyer_id: user.id,
-                farmer_id: item.farmer_id,
-                product_id: item.product_id,
-                quantity: item.quantity,
-                status: 'Pending',
-                billing_details: {
-                    ...billingDetails,
-                    order_amount: item.price * item.quantity
-                },
-            }));
-
-            const { data: orderData, error: orderError } = await supabase
-                .from('orders')
-                .insert(ordersToInsert)
-                .select('id');
-
-            if (orderError) {
-                console.error('Order creation error:', orderError);
-                throw new Error(orderError.message || 'Failed to create orders');
+            const token = await supabase.auth.getSession().then(({ data }) => data.session?.access_token);
+            if (!token) {
+                throw new Error('Authentication session expired. Please log in again.');
             }
 
-            if (!orderData || orderData.length === 0) {
-                throw new Error('No orders were created');
-            }
-
-            // Extract order IDs and log for debugging
-            const orderIds = orderData.map(order => order.id);
-            console.log('Order IDs sent to M-Pesa:', orderIds);
-
-            // Initiate M-Pesa payment with a single order_id if only one order
-            const mpesaResponse = await fetch('http://localhost:3001/api/initiate-mpesa-payment', {
+            // 1. Create orders via backend API so server validates stock, prices, and atomically decrements stock
+            const orderResponse = await fetch(`${API_URL}/api/orders`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${await supabase.auth.getSession().then(({ data }) => data.session?.access_token)}`,
+                    'Authorization': `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                    items: cart.map((item) => ({
+                        product_id: item.product_id,
+                        quantity: item.quantity,
+                    })),
+                    billingDetails: {
+                        ...billingDetails,
+                        phoneNumber: formattedPhoneNumber,
+                    },
+                }),
+            });
+
+            const orderResult = await orderResponse.json();
+            if (!orderResponse.ok) {
+                throw new Error(orderResult.error || orderResult.message || 'Failed to create orders');
+            }
+
+            const orderIds: string[] = orderResult.orderIds || [];
+            if (orderIds.length === 0) {
+                throw new Error('No orders were created');
+            }
+
+            // 2. Initiate M-Pesa STK push (server computes authoritative amount & links CheckoutRequestID)
+            const mpesaResponse = await fetch(`${API_URL}/api/initiate-mpesa-payment`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`,
                 },
                 body: JSON.stringify({
                     phoneNumber: formattedPhoneNumber,
-                    amount: subtotal,
+                    amount: orderResult.totalAmount ?? subtotal,
                     orderIds: orderIds.length === 1 ? orderIds[0] : orderIds,
                 }),
             });
 
+            const result = await mpesaResponse.json();
             if (!mpesaResponse.ok) {
-                const errorData = await mpesaResponse.json();
-                throw new Error(errorData.message || 'Payment initiation failed');
+                throw new Error(result.error || result.message || 'Payment initiation failed');
             }
 
-            const result = await mpesaResponse.json();
-            console.log('M-Pesa response:', result);
             if (result.ResponseCode === '0') {
                 clearCart();
-                toast.success('Payment initiated successfully! Please check your phone to complete the payment.');
+                toast.success('Payment initiated! Please check your phone to complete the M-Pesa prompt.');
                 navigate('/orders');
             } else {
-                throw new Error(result.CustomerMessage || 'Payment initiation failed');
+                throw new Error(result.CustomerMessage || result.error || 'Payment initiation failed');
             }
         } catch (error) {
             console.error('Checkout error:', error);
             toast.error(`Checkout failed: ${(error as Error).message}`);
+        } finally {
+            setSubmitting(false);
         }
     };
 
@@ -216,37 +221,43 @@ const Checkout: React.FC = () => {
                             value={billingDetails.fullName}
                             onChange={(e) => setBillingDetails({ ...billingDetails, fullName: e.target.value })}
                             className="w-full p-2 border rounded"
+                            disabled={submitting}
                         />
                         <input
                             placeholder="Location"
                             value={billingDetails.location}
                             onChange={(e) => setBillingDetails({ ...billingDetails, location: e.target.value })}
                             className="w-full p-2 border rounded"
+                            disabled={submitting}
                         />
                         <input
                             placeholder="Town/City"
                             value={billingDetails.townCity}
                             onChange={(e) => setBillingDetails({ ...billingDetails, townCity: e.target.value })}
                             className="w-full p-2 border rounded"
+                            disabled={submitting}
                         />
                         <input
                             placeholder="Phone Number *"
                             value={billingDetails.phoneNumber}
                             onChange={(e) => setBillingDetails({ ...billingDetails, phoneNumber: e.target.value })}
                             className="w-full p-2 border rounded"
+                            disabled={submitting}
                         />
                         <input
                             placeholder="Email *"
                             value={billingDetails.email}
                             onChange={(e) => setBillingDetails({ ...billingDetails, email: e.target.value })}
                             className="w-full p-2 border rounded"
+                            disabled={submitting}
                         />
                     </div>
                     <button
                         onClick={handleCheckout}
-                        className="mt-4 bg-primary text-white px-4 py-2 rounded hover:bg-secondary"
+                        disabled={submitting}
+                        className="mt-4 bg-primary text-white px-4 py-2 rounded hover:bg-secondary disabled:opacity-50"
                     >
-                        Pay with M-Pesa
+                        {submitting ? 'Processing...' : 'Pay with M-Pesa'}
                     </button>
                 </>
             )}

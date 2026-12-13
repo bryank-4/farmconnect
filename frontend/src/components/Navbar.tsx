@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { FaCartShopping, FaHeart } from 'react-icons/fa6';
 import { supabase } from '../utils/supabase';
+import { API_URL } from '../utils/api';
 
 interface IconProps {
     size?: number;
@@ -27,7 +28,7 @@ const Navbar: React.FC = () => {
         if (!token) return;
 
         try {
-            const response = await fetch('http://localhost:3001/api/messages/unread', {
+            const response = await fetch(`${API_URL}/api/messages/unread`, {
                 headers: {
                     Authorization: `Bearer ${token}`,
                 },
@@ -67,7 +68,7 @@ const Navbar: React.FC = () => {
             .subscribe();
 
         return () => {
-            channel.unsubscribe();
+            supabase.removeChannel(channel);
         };
     }, [user]);
 

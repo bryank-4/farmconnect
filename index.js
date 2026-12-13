@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
-import dotenv from 'dotenv';
 import rateLimit from 'express-rate-limit';
+import supabase from './backend/config/supabaseSetup.js';
 import {
     createProduct,
     getProducts,
@@ -16,34 +16,45 @@ import { sendMessage, getMessages, markMessagesAsRead, getUnreadMessages, subscr
 import { initiateMpesaPayment } from './backend/services/mpesa.js';
 import adminRouter from './backend/routes/admin.js';
 
-dotenv.config();
 const app = express();
+
+const extractBearerToken = (req) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+    return authHeader.split(' ')[1];
+};
 
 // Rate limiting
 const limiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 minutes
-    limit: 1000, // Requests per windowMs
-    message: 'Too many requests from this IP, please try again later.',
+    windowMs: 15 * 60 * 1000,
+    limit: 1000,
+    message: { error: 'Too many requests from this IP, please try again later.' },
     standardHeaders: true,
     legacyHeaders: false,
 });
 app.use(limiter);
 
-// Enable CORS with specific options
+// CORS
+const allowedOrigin = process.env.CORS_ORIGIN || 'http://localhost:3000';
 app.use(cors({
-    origin: 'http://localhost:3000', // Explicitly allow the frontend origin
+    origin: allowedOrigin,
     credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'], // Allow necessary methods
-    allowedHeaders: ['Content-Type', 'Authorization'], // Allow necessary headers
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
 }));
 
 app.use(express.json());
 
-// Routes
+// Health check
+app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok' });
+});
+
+// Auth routes
 app.post('/api/auth/signup', async (req, res) => {
-    const { email, password, role, name, location } = req.body;
+    const { email, password, role, name, location, phone_number } = req.body;
     try {
-        const data = await signup(email, password, role, name, location);
+        const data = await signup(email, password, role, name, location, phone_number);
         res.status(201).json(data);
     } catch (error) {
         res.status(400).json({ error: error.message });
@@ -62,16 +73,18 @@ app.post('/api/auth/login', async (req, res) => {
 
 app.get('/api/auth/user', async (req, res) => {
     try {
-        const user = await getCurrentUser();
+        const token = extractBearerToken(req);
+        const user = await getCurrentUser(token);
         res.json(user);
     } catch (error) {
-        res.status(400).json({ error: error.message });
+        res.status(401).json({ error: error.message });
     }
 });
 
 app.post('/api/auth/logout', async (req, res) => {
     try {
-        await logout();
+        const token = extractBearerToken(req);
+        await logout(token);
         res.status(204).send();
     } catch (error) {
         res.status(400).json({ error: error.message });
@@ -88,31 +101,52 @@ app.post('/api/auth/reset-password', async (req, res) => {
     }
 });
 
+// Products
 app.post('/api/products', createProduct);
 app.get('/api/products', getProducts);
 app.put('/api/products/:id', updateProduct);
 app.delete('/api/products/:id', deleteProduct);
 
+// Orders
 app.post('/api/orders', createOrder);
 app.get('/api/orders', getOrders);
 app.put('/api/orders/:id', updateOrder);
 
+// Reviews
 app.post('/api/reviews', createReview);
 app.get('/api/reviews', getReviews);
 
+// Messages
 app.post('/api/messages', sendMessage);
 app.get('/api/messages', getMessages);
 app.post('/api/messages/mark-read', markMessagesAsRead);
 app.get('/api/messages/unread', getUnreadMessages);
 app.get('/api/messages/subscribe', subscribeToMessages);
 
+// Authenticated M-Pesa STK Push initiation
 app.post('/api/initiate-mpesa-payment', async (req, res) => {
     try {
+        const token = extractBearerToken(req);
+        if (!token) {
+            return res.status(401).json({ error: 'Unauthorized: No token provided' });
+        }
+        const { data: { user }, error: authError } = await supabase.auth.getUser(token);
+        if (authError || !user) {
+            return res.status(401).json({ error: 'Unauthorized: Invalid token' });
+        }
+
         const { phoneNumber, amount, orderIds } = req.body;
-        const result = await initiateMpesaPayment({ phoneNumber, amount, orderIds });
+        const result = await initiateMpesaPayment({
+            phoneNumber,
+            amount,
+            orderIds,
+            userId: user.id,
+        });
         res.json(result);
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        console.error('M-Pesa initiation error:', error);
+        const status = error.message?.startsWith('Unauthorized') ? 403 : 500;
+        res.status(status).json({ error: error.message || 'Payment initiation failed' });
     }
 });
 

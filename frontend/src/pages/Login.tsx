@@ -12,11 +12,11 @@ const Login: React.FC = () => {
     const [rememberMe, setRememberMe] = useState(false);
 
     useEffect(() => {
+        // Purge any legacy plaintext password previously saved in localStorage
+        localStorage.removeItem('rememberedPassword');
         const savedEmail = localStorage.getItem('rememberedEmail');
-        const savedPassword = localStorage.getItem('rememberedPassword');
-        if (savedEmail && savedPassword) {
+        if (savedEmail) {
             setEmail(savedEmail);
-            setPassword(savedPassword);
             setRememberMe(true);
         }
     }, []);
@@ -33,11 +33,10 @@ const Login: React.FC = () => {
             } else {
                 if (rememberMe) {
                     localStorage.setItem('rememberedEmail', email);
-                    localStorage.setItem('rememberedPassword', password);
                 } else {
                     localStorage.removeItem('rememberedEmail');
-                    localStorage.removeItem('rememberedPassword');
                 }
+                localStorage.removeItem('rememberedPassword');
                 window.location.href = '/';
             }
         } catch (err) {
@@ -117,7 +116,7 @@ const Login: React.FC = () => {
                                 disabled={loading}
                             />
                             <label htmlFor="remember-me" className="ml-2 block text-sm text-gray-700">
-                                Remember me
+                                Remember my email
                             </label>
                         </div>
                         <div className="text-sm">

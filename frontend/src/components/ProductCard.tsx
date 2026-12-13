@@ -7,13 +7,21 @@ interface Product {
     name: string;
     description: string;
     price: number;
-    images: string[];
+    images?: string[] | null;
 }
 
 const ProductCard: React.FC<{ product: Product }> = ({ product }) => {
+    const imageUrl = product.images?.[0];
+
     return (
         <div className="border rounded-lg p-4 shadow hover:shadow-lg transition">
-            <img src={product.images[0] || '/placeholder.jpg'} alt={product.name} className="w-full h-48 object-cover rounded" />
+            {imageUrl ? (
+                <img src={imageUrl} alt={product.name} className="w-full h-48 object-cover rounded" />
+            ) : (
+                <div className="w-full h-48 bg-gray-200 rounded flex items-center justify-center text-gray-500 text-sm">
+                    No Image Available
+                </div>
+            )}
             <h3 className="text-xl font-semibold mt-2">{product.name}</h3>
             <p className="text-gray-600">{product.description}</p>
             <p className="text-primary font-bold mt-2">KSH {product.price}</p>

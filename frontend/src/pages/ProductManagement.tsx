@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../utils/supabase';
+import { API_URL } from '../utils/api';
 import { toast } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 
@@ -22,7 +23,7 @@ interface EditableProduct extends Product {
 }
 
 const ProductManagement: React.FC = () => {
-    const { user } = useAuth();
+    const { user, loading: authLoading } = useAuth();
     const [products, setProducts] = useState<Product[]>([]);
     const [loading, setLoading] = useState(true);
     const [newProduct, setNewProduct] = useState<EditableProduct>({
@@ -39,10 +40,13 @@ const ProductManagement: React.FC = () => {
     });
     const [editingProduct, setEditingProduct] = useState<EditableProduct | null>(null);
 
-    const BACKEND_URL = 'http://localhost:3001';
+    const BACKEND_URL = API_URL;
 
     const fetchProducts = async () => {
-        if (!user) return;
+        if (!user || (user.role !== 'Farmer' && user.role !== 'Admin')) {
+            setLoading(false);
+            return;
+        }
 
         try {
             const { data: session } = await supabase.auth.getSession();
@@ -218,11 +222,15 @@ const ProductManagement: React.FC = () => {
     };
 
     useEffect(() => {
+        if (authLoading) return;
         fetchProducts();
-    }, [user]); // Removed fetchProducts from dependencies
+    }, [user, authLoading]);
 
-    if (loading) return <div>Loading...</div>;
-    if (!user) return <div>Please log in to manage your products.</div>;
+    if (authLoading || loading) return <div className="p-6 text-center text-gray-600">Loading...</div>;
+    if (!user) return <div className="p-6 text-center text-gray-600">Please log in to manage your products.</div>;
+    if (user.role !== 'Farmer' && user.role !== 'Admin') {
+        return <div className="p-6 text-center text-gray-600">Access denied: Only farmers can manage products.</div>;
+    }
 
     return (
         <div className="p-6">

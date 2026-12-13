@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import ProductCard from '../components/ProductCard';
+import { API_URL } from '../utils/api';
 
 interface Product {
     id: string;
@@ -13,6 +14,7 @@ interface Product {
 }
 
 const Home: React.FC = () => {
+    const navigate = useNavigate();
     const [featuredProducts, setFeaturedProducts] = useState<Product[]>([]);
     const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState('');
@@ -21,7 +23,7 @@ const Home: React.FC = () => {
     useEffect(() => {
         const fetchFeaturedProducts = async () => {
             try {
-                const response = await fetch(`http://localhost:3001/api/products?limit=4`);
+                const response = await fetch(`${API_URL}/api/products?limit=4`);
                 const productData = await response.json();
                 if (response.ok) {
                     setFeaturedProducts(productData || []);
@@ -40,8 +42,10 @@ const Home: React.FC = () => {
 
     const handleSearch = (e: React.FormEvent) => {
         e.preventDefault();
-        const searchParams = new URLSearchParams({ search: searchQuery, category });
-        window.location.href = `/products?${searchParams.toString()}`;
+        const searchParams = new URLSearchParams();
+        if (searchQuery.trim()) searchParams.set('search', searchQuery.trim());
+        if (category) searchParams.set('category', category);
+        navigate(`/products?${searchParams.toString()}`);
     };
 
     return (

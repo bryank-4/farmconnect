@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '../utils/supabase';
+import { API_URL } from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 import { toast } from 'react-toastify';
 import { formatDistanceToNow, isToday, isYesterday, format } from 'date-fns';
@@ -17,9 +18,9 @@ interface Message {
     receiver_name: string;
 }
 
-interface BuyerConversation {
-    buyer_id: string;
-    buyer_name: string;
+interface Conversation {
+    peer_id: string;
+    peer_name: string;
     product_id: string;
     product_name: string;
     last_message: string;
@@ -28,14 +29,14 @@ interface BuyerConversation {
 }
 
 const MessagingUI: React.FC = () => {
-    const { user } = useAuth();
+    const { user, loading: authLoading } = useAuth();
     const location = useLocation();
-    const [conversations, setConversations] = useState<BuyerConversation[]>([]);
-    const [selectedConversation, setSelectedConversation] = useState<BuyerConversation | null>(null);
+    const [conversations, setConversations] = useState<Conversation[]>([]);
+    const [selectedConversation, setSelectedConversation] = useState<Conversation | null>(null);
     const [messages, setMessages] = useState<Message[]>([]);
     const [newMessage, setNewMessage] = useState('');
     const [loading, setLoading] = useState(true);
-    const [isBuyerTyping, setIsBuyerTyping] = useState(false);
+    const [isPeerTyping, setIsPeerTyping] = useState(false);
     const [sendError, setSendError] = useState<string | null>(null);
     const chatEndRef = useRef<HTMLDivElement>(null);
 
@@ -53,109 +54,12 @@ const MessagingUI: React.FC = () => {
         return format(date, 'MMMM d, yyyy');
     };
 
-    const fetchConversations = async () => {
-        if (!user?.id) return;
-
-        try {
-            const { data: messagesData, error: messagesError } = await supabase
-                .from('messages')
-                .select(`
-                    *,
-                    sender:users!sender_id(id, name),
-                    products!product_id(name)
-                `)
-                .eq('receiver_id', user.id)
-                .order('created_at', { ascending: false });
-
-            if (messagesError) throw messagesError;
-
-            const groupedConversations = messagesData.reduce((acc: { [key: string]: BuyerConversation }, message: any) => {
-                const key = `${message.sender_id}_${message.product_id}`;
-                if (!acc[key]) {
-                    acc[key] = {
-                        buyer_id: message.sender_id,
-                        buyer_name: message.sender?.name || 'Unknown',
-                        product_id: message.product_id,
-                        product_name: message.products?.name || 'Unknown Product',
-                        last_message: message.content,
-                        last_message_time: message.created_at,
-                        unread_count: message.receiver_id === user.id && ['sent', 'delivered'].includes(message.status) ? 1 : 0,
-                    };
-                } else {
-                    acc[key].last_message = message.content;
-                    acc[key].last_message_time = message.created_at;
-                    if (message.receiver_id === user.id && ['sent', 'delivered'].includes(message.status)) {
-                        acc[key].unread_count += 1;
-                    }
-                }
-                return acc;
-            }, {});
-
-            const conversationsArray = Object.values(groupedConversations).sort(
-                (a, b) => new Date(b.last_message_time).getTime() - new Date(a.last_message_time).getTime()
-            );
-            setConversations(conversationsArray);
-
-            // Check if navigated from notification
-            const { buyerId, productId } = (location.state as { buyerId?: string; productId?: string }) || {};
-            if (buyerId && productId) {
-                const conversation = conversationsArray.find(
-                    (conv) => conv.buyer_id === buyerId && conv.product_id === productId
-                );
-                if (conversation) {
-                    setSelectedConversation(conversation);
-                    fetchMessages(conversation.buyer_id, conversation.product_id);
-                }
-            }
-        } catch (error) {
-            console.error('Fetch conversations error:', error);
-            toast.error('Failed to load conversations');
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const fetchMessages = async (buyerId: string, productId: string) => {
-        if (!user) return;
-
-        const token = await supabase.auth.getSession().then(({ data }) => data.session?.access_token);
-        if (!token) {
-            toast.error('No valid authentication token found. Please log in again.');
-            return;
-        }
-
-        try {
-            const response = await fetch(
-                `http://localhost:3001/api/messages?receiver_id=${buyerId}&product_id=${productId}`,
-                {
-                    headers: {
-                        Authorization: `Bearer ${token}`,
-                    },
-                }
-            );
-            const data = await response.json();
-            if (!response.ok) throw new Error(data.error || 'Failed to fetch messages');
-            setMessages(data || []);
-            await markMessagesAsRead(buyerId, productId);
-            setConversations((prev) =>
-                prev.map((conv) =>
-                    conv.buyer_id === buyerId && conv.product_id === productId
-                        ? { ...conv, unread_count: 0 }
-                        : conv
-                )
-            );
-        } catch (error) {
-            console.error('Fetch messages error:', error);
-            toast.error(`Failed to load messages: ${(error as Error).message}`);
-        }
-    };
-
-    const markMessagesAsRead = async (senderId: string, productId: string) => {
+    const markMessagesAsRead = useCallback(async (senderId: string, productId: string) => {
         const token = await supabase.auth.getSession().then(({ data }) => data.session?.access_token);
         if (!token) return;
 
         try {
-            const response = await fetch('http://localhost:3001/api/messages/mark-read', {
+            const response = await fetch(`${API_URL}/api/messages/mark-read`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -170,7 +74,110 @@ const MessagingUI: React.FC = () => {
         } catch (error) {
             console.error('Mark as read error:', error);
         }
-    };
+    }, []);
+
+    const fetchMessages = useCallback(async (peerId: string, productId: string) => {
+        if (!user) return;
+
+        const token = await supabase.auth.getSession().then(({ data }) => data.session?.access_token);
+        if (!token) {
+            toast.error('No valid authentication token found. Please log in again.');
+            return;
+        }
+
+        try {
+            const response = await fetch(
+                `${API_URL}/api/messages?receiver_id=${peerId}&product_id=${productId}`,
+                {
+                    headers: { Authorization: `Bearer ${token}` },
+                }
+            );
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || 'Failed to fetch messages');
+            setMessages(data || []);
+            await markMessagesAsRead(peerId, productId);
+            setConversations((prev) =>
+                prev.map((conv) =>
+                    conv.peer_id === peerId && conv.product_id === productId
+                        ? { ...conv, unread_count: 0 }
+                        : conv
+                )
+            );
+        } catch (error) {
+            console.error('Fetch messages error:', error);
+            toast.error(`Failed to load messages: ${(error as Error).message}`);
+        }
+    }, [user, markMessagesAsRead]);
+
+    const fetchConversations = useCallback(async () => {
+        if (!user?.id) {
+            setLoading(false);
+            return;
+        }
+
+        try {
+            // Query both sent and received messages so initiated threads are included too
+            const { data: messagesData, error: messagesError } = await supabase
+                .from('messages')
+                .select(`
+                    *,
+                    sender:users!sender_id(id, name),
+                    receiver:users!receiver_id(id, name),
+                    products!product_id(name)
+                `)
+                .or(`sender_id.eq.${user.id},receiver_id.eq.${user.id}`)
+                .order('created_at', { ascending: false });
+
+            if (messagesError) throw messagesError;
+
+            // Ordered newest-first: first occurrence per conversation holds the newest last_message
+            const groupedConversations = (messagesData || []).reduce((acc: { [key: string]: Conversation }, message: any) => {
+                const isIncoming = message.receiver_id === user.id;
+                const peerId = isIncoming ? message.sender_id : message.receiver_id;
+                const peerObj = isIncoming ? message.sender : message.receiver;
+                const peerName = (Array.isArray(peerObj) ? peerObj[0]?.name : peerObj?.name) || 'Unknown';
+                const prodObj = Array.isArray(message.products) ? message.products[0] : message.products;
+                const key = `${peerId}_${message.product_id}`;
+                const isUnread = isIncoming && ['sent', 'delivered'].includes(message.status);
+
+                if (!acc[key]) {
+                    acc[key] = {
+                        peer_id: peerId,
+                        peer_name: peerName,
+                        product_id: message.product_id,
+                        product_name: prodObj?.name || 'Unknown Product',
+                        last_message: message.content,
+                        last_message_time: message.created_at,
+                        unread_count: isUnread ? 1 : 0,
+                    };
+                } else if (isUnread) {
+                    acc[key].unread_count += 1;
+                }
+                return acc;
+            }, {});
+
+            const conversationsArray = Object.values(groupedConversations).sort(
+                (a, b) => new Date(b.last_message_time).getTime() - new Date(a.last_message_time).getTime()
+            );
+            setConversations(conversationsArray);
+
+            const { buyerId, productId } = (location.state as { buyerId?: string; productId?: string }) || {};
+            if (buyerId && productId) {
+                const conversation = conversationsArray.find(
+                    (conv) => conv.peer_id === buyerId && conv.product_id === productId
+                );
+                if (conversation) {
+                    setSelectedConversation(conversation);
+                    fetchMessages(conversation.peer_id, conversation.product_id);
+                }
+            }
+        } catch (error) {
+            console.error('Fetch conversations error:', error);
+            toast.error('Failed to load conversations');
+        } finally {
+            setLoading(false);
+        }
+    }, [user, location.state, fetchMessages]);
 
     const handleSend = async () => {
         if (!user?.id || !newMessage.trim() || !selectedConversation) {
@@ -185,21 +192,14 @@ const MessagingUI: React.FC = () => {
         }
 
         try {
-            const typingChannel = supabase.channel(`typing:${selectedConversation.buyer_id}:${user.id}:${selectedConversation.product_id}`);
-            await typingChannel.send({
-                type: 'broadcast',
-                event: 'typing',
-                payload: { sender_id: user.id, product_id: selectedConversation.product_id },
-            }).catch((error) => console.error('Broadcast typing error:', error));
-
-            const response = await fetch('http://localhost:3001/api/messages', {
+            const response = await fetch(`${API_URL}/api/messages`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
                     Authorization: `Bearer ${token}`,
                 },
                 body: JSON.stringify({
-                    receiver_id: selectedConversation.buyer_id,
+                    receiver_id: selectedConversation.peer_id,
                     content: newMessage,
                     status: 'sent',
                     product_id: selectedConversation.product_id,
@@ -207,19 +207,21 @@ const MessagingUI: React.FC = () => {
             });
             const data = await response.json();
             if (!response.ok) throw new Error(data.error || 'Failed to send message');
+
             setMessages((prev) => [...prev, {
                 ...data,
                 sender_name: user.name || 'Unknown',
-                receiver_name: selectedConversation.buyer_name || 'Unknown',
+                receiver_name: selectedConversation.peer_name || 'Unknown',
                 product_id: selectedConversation.product_id,
             }]);
+            const sentContent = newMessage;
             setNewMessage('');
             setSendError(null);
             toast.success('Message sent!');
             setConversations((prev) =>
                 prev.map((conv) =>
-                    conv.buyer_id === selectedConversation.buyer_id && conv.product_id === selectedConversation.product_id
-                        ? { ...conv, last_message: newMessage, last_message_time: new Date().toISOString() }
+                    conv.peer_id === selectedConversation.peer_id && conv.product_id === selectedConversation.product_id
+                        ? { ...conv, last_message: sentContent, last_message_time: new Date().toISOString() }
                         : conv
                 ).sort(
                     (a, b) => new Date(b.last_message_time).getTime() - new Date(a.last_message_time).getTime()
@@ -238,13 +240,13 @@ const MessagingUI: React.FC = () => {
     };
 
     useEffect(() => {
+        if (authLoading) return;
         fetchConversations();
-    }, [user]);
+    }, [authLoading, fetchConversations]);
 
     useEffect(() => {
         if (!user?.id) return;
 
-        // Real-time subscription for new messages
         const messageChannel = supabase
             .channel('messages_all_conversations')
             .on('postgres_changes', {
@@ -253,31 +255,30 @@ const MessagingUI: React.FC = () => {
                 table: 'messages',
                 filter: `receiver_id=eq.${user.id}`,
             }, (payload) => {
-                const newMessage: Message = {
+                const incoming: Message = {
                     id: payload.new.id || '',
                     sender_id: payload.new.sender_id || '',
                     receiver_id: payload.new.receiver_id || '',
                     content: payload.new.content || '',
-                    sender_name: '', // Will be populated by fetchConversations
+                    sender_name: '',
                     receiver_name: user.name || 'Unknown',
                     created_at: payload.new.created_at || '',
                     status: payload.new.status || 'sent',
                     product_id: payload.new.product_id || '',
                 };
                 setConversations((prev) => {
-                    const key = `${newMessage.sender_id}_${newMessage.product_id}`;
                     const existingConv = prev.find(
-                        (conv) => conv.buyer_id === newMessage.sender_id && conv.product_id === newMessage.product_id
+                        (conv) => conv.peer_id === incoming.sender_id && conv.product_id === incoming.product_id
                     );
                     if (existingConv) {
                         return prev
                             .map((conv) =>
-                                conv.buyer_id === newMessage.sender_id && conv.product_id === newMessage.product_id
+                                conv.peer_id === incoming.sender_id && conv.product_id === incoming.product_id
                                     ? {
                                         ...conv,
-                                        last_message: newMessage.content,
-                                        last_message_time: newMessage.created_at,
-                                        unread_count: conv.unread_count + (newMessage.status === 'sent' || newMessage.status === 'delivered' ? 1 : 0),
+                                        last_message: incoming.content,
+                                        last_message_time: incoming.created_at,
+                                        unread_count: conv.unread_count + (incoming.status === 'sent' || incoming.status === 'delivered' ? 1 : 0),
                                     }
                                     : conv
                             )
@@ -285,20 +286,18 @@ const MessagingUI: React.FC = () => {
                                 (a, b) => new Date(b.last_message_time).getTime() - new Date(a.last_message_time).getTime()
                             );
                     }
-                    // Fetch conversations to get sender and product names for new conversations
                     fetchConversations();
                     return prev;
                 });
 
-                // If the message is for the current conversation, add it to messages
                 if (
                     selectedConversation &&
-                    selectedConversation.buyer_id === newMessage.sender_id &&
-                    selectedConversation.product_id === newMessage.product_id
+                    selectedConversation.peer_id === incoming.sender_id &&
+                    selectedConversation.product_id === incoming.product_id
                 ) {
                     setMessages((prev) => [
                         ...prev,
-                        { ...newMessage, sender_name: selectedConversation.buyer_name },
+                        { ...incoming, sender_name: selectedConversation.peer_name },
                     ]);
                 }
             })
@@ -308,32 +307,31 @@ const MessagingUI: React.FC = () => {
                 table: 'messages',
                 filter: `receiver_id=eq.${user.id}`,
             }, () => {
-                fetchConversations(); // Refresh conversations to update unread counts
+                fetchConversations();
             })
             .subscribe();
 
         return () => {
-            messageChannel.unsubscribe();
+            supabase.removeChannel(messageChannel);
         };
-    }, [user, selectedConversation]);
+    }, [user, selectedConversation, fetchConversations]);
 
     useEffect(() => {
         if (!user?.id || !selectedConversation) return;
 
-        const typingChannel = supabase.channel(`typing:${user.id}:${selectedConversation.buyer_id}:${selectedConversation.product_id}`);
+        const typingChannel = supabase.channel(`typing:${user.id}:${selectedConversation.peer_id}:${selectedConversation.product_id}`);
         typingChannel
             .on('broadcast', { event: 'typing' }, (payload) => {
-                if (payload.sender_id === selectedConversation.buyer_id && payload.product_id === selectedConversation.product_id) {
-                    setIsBuyerTyping(true);
-                    setTimeout(() => setIsBuyerTyping(false), 3000);
+                const data = payload.payload || payload;
+                if (data.sender_id === selectedConversation.peer_id && data.product_id === selectedConversation.product_id) {
+                    setIsPeerTyping(true);
+                    setTimeout(() => setIsPeerTyping(false), 3000);
                 }
             })
-            .subscribe((status) => {
-                console.log('Typing channel subscription status:', status);
-            });
+            .subscribe();
 
         return () => {
-            typingChannel.unsubscribe();
+            supabase.removeChannel(typingChannel);
         };
     }, [user, selectedConversation]);
 
@@ -341,13 +339,13 @@ const MessagingUI: React.FC = () => {
         chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }, [messages]);
 
-    const handleSelectConversation = (conversation: BuyerConversation) => {
+    const handleSelectConversation = (conversation: Conversation) => {
         setSelectedConversation(conversation);
-        fetchMessages(conversation.buyer_id, conversation.product_id);
+        fetchMessages(conversation.peer_id, conversation.product_id);
     };
 
-    if (loading) return <div className="text-center text-gray-600">Loading conversations...</div>;
-    if (!user) return <div className="text-center text-gray-600">Please log in to view messages.</div>;
+    if (authLoading || loading) return <div className="text-center text-gray-600 py-8">Loading conversations...</div>;
+    if (!user) return <div className="text-center text-gray-600 py-8">Please log in to view messages.</div>;
 
     return (
         <div className="border rounded-lg p-4 shadow-lg bg-white h-[600px] flex">
@@ -359,17 +357,17 @@ const MessagingUI: React.FC = () => {
                     <ul>
                         {conversations.map((conversation) => (
                             <li
-                                key={`${conversation.buyer_id}_${conversation.product_id}`}
+                                key={`${conversation.peer_id}_${conversation.product_id}`}
                                 onClick={() => handleSelectConversation(conversation)}
                                 className={`relative p-3 mb-2 rounded-lg cursor-pointer hover:bg-gray-100 flex justify-between items-center ${
-                                    selectedConversation?.buyer_id === conversation.buyer_id &&
+                                    selectedConversation?.peer_id === conversation.peer_id &&
                                     selectedConversation?.product_id === conversation.product_id
                                         ? 'bg-gray-200'
                                         : ''
                                 }`}
                             >
                                 <div>
-                                    <p className="font-semibold">{conversation.buyer_name}</p>
+                                    <p className="font-semibold">{conversation.peer_name}</p>
                                     <p className="text-sm text-gray-600">{conversation.product_name}</p>
                                     <p className="text-sm text-gray-500 truncate">{conversation.last_message}</p>
                                 </div>
@@ -387,7 +385,7 @@ const MessagingUI: React.FC = () => {
                 {selectedConversation ? (
                     <>
                         <h3 className="text-xl font-semibold text-[#795548] mb-4 px-4">
-                            Chat with {selectedConversation.buyer_name} - {selectedConversation.product_name}
+                            Chat with {selectedConversation.peer_name} - {selectedConversation.product_name}
                         </h3>
                         <div className="flex-1 overflow-y-auto mb-4 p-4 bg-gray-100 rounded">
                             {messages.length === 0 ? (
@@ -398,8 +396,7 @@ const MessagingUI: React.FC = () => {
                                     const prevMessageDate = index > 0 ? new Date(messages[index - 1].created_at) : null;
                                     const showDateHeader =
                                         index === 0 ||
-                                        (prevMessageDate &&
-                                            !isSameDay(messageDate, prevMessageDate));
+                                        (prevMessageDate && !isSameDay(messageDate, prevMessageDate));
 
                                     return (
                                         <React.Fragment key={message.id}>
@@ -441,9 +438,9 @@ const MessagingUI: React.FC = () => {
                                     );
                                 })
                             )}
-                            {isBuyerTyping && (
+                            {isPeerTyping && (
                                 <div className="text-left text-gray-500 text-sm mt-2">
-                                    {selectedConversation.buyer_name} is typing...
+                                    {selectedConversation.peer_name} is typing...
                                 </div>
                             )}
                             <div ref={chatEndRef} />

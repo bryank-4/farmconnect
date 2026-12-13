@@ -5,13 +5,17 @@ import ProductCard from '../components/ProductCard';
 import { toast } from 'react-toastify';
 
 const Favorites: React.FC = () => {
-    const { user } = useAuth();
+    const { user, loading: authLoading } = useAuth();
     const [favorites, setFavorites] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
+        if (authLoading) return;
         const fetchFavorites = async () => {
-            if (!user) return;
+            if (!user) {
+                setLoading(false);
+                return;
+            }
             const { data, error } = await supabase
                 .from('favorites')
                 .select('id, product_id, products(*)')
@@ -25,7 +29,7 @@ const Favorites: React.FC = () => {
             setLoading(false);
         };
         fetchFavorites();
-    }, [user]);
+    }, [user, authLoading]);
 
     const handleRemoveFavorite = async (favoriteId: string) => {
         if (!window.confirm('Are you sure you want to remove this favorite?')) return;
@@ -62,7 +66,7 @@ const Favorites: React.FC = () => {
         }
     };
 
-    if (loading) return <div className="text-center py-10">Loading...</div>;
+    if (authLoading || loading) return <div className="text-center py-10">Loading...</div>;
     if (!user) return <div className="text-center py-10 text-red-600">Please log in to view your favorites.</div>;
 
     return (

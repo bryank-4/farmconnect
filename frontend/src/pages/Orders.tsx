@@ -6,33 +6,35 @@ import { useNavigate } from 'react-router-dom';
 import OrderTracker from '../components/OrderTracker';
 
 const Orders: React.FC = () => {
-    const { user } = useAuth();
+    const { user, loading: authLoading } = useAuth();
     const navigate = useNavigate();
     const [orders, setOrders] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
+        if (authLoading) return;
         const fetchOrders = async () => {
-            if (!user) return;
+            if (!user) {
+                setLoading(false);
+                return;
+            }
             const { data, error } = await supabase
                 .from('orders')
                 .select('*, products(name)')
-                .or(`buyer_id.eq.${user.id},farmer_id.eq.${user.id}`);
+                .or(`buyer_id.eq.${user.id},farmer_id.eq.${user.id}`)
+                .order('created_at', { ascending: false });
             if (error) console.error(error);
             else {
-                // Filter out cancelled orders for both buyers and farmers
-                const filteredOrders = data.filter(order =>
-                    order.status !== 'Cancelled'
-                );
-                setOrders(filteredOrders || []);
+                const filteredOrders = (data || []).filter((order) => order.status !== 'Cancelled');
+                setOrders(filteredOrders);
             }
             setLoading(false);
         };
         fetchOrders();
-    }, [user]);
+    }, [user, authLoading]);
 
-    if (loading) return <div>Loading...</div>;
-    if (!user) return <div>Please log in to view orders.</div>;
+    if (authLoading || loading) return <div className="p-6 text-center text-gray-600">Loading...</div>;
+    if (!user) return <div className="p-6 text-center text-gray-600">Please log in to view orders.</div>;
 
     return (
         <div className="mt-6">
@@ -41,17 +43,20 @@ const Orders: React.FC = () => {
                 <p>No orders found.</p>
             ) : (
                 <div className="space-y-4">
-                    {orders.map((order) => (
-                        <div
-                            key={order.id}
-                            className="border rounded p-4 shadow cursor-pointer"
-                            onClick={() => navigate(`/order-details/${order.id}`)}
-                        >
-                            <p>Product: {order.products.name}</p>
-                            <p>Quantity: {order.quantity}</p>
-                            <OrderTracker status={order.status} />
-                        </div>
-                    ))}
+                    {orders.map((order) => {
+                        const prod = Array.isArray(order.products) ? order.products[0] : order.products;
+                        return (
+                            <div
+                                key={order.id}
+                                className="border rounded p-4 shadow cursor-pointer hover:bg-gray-50"
+                                onClick={() => navigate(`/order-details/${order.id}`)}
+                            >
+                                <p>Product: {prod?.name || 'Deleted Product'}</p>
+                                <p>Quantity: {order.quantity}</p>
+                                <OrderTracker status={order.status} />
+                            </div>
+                        );
+                    })}
                 </div>
             )}
         </div>

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { supabase } from '../utils/supabase';
 import { useAuth } from './AuthContext';
 
@@ -21,41 +21,66 @@ const CartContext = createContext<CartContextType | undefined>(undefined);
 export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const { user } = useAuth();
     const [cart, setCart] = useState<CartItem[]>([]);
+    // Prevents saveCart from wiping public.carts before initial loadCart completes
+    const loadedUserIdRef = useRef<string | null>(null);
+    const skipNextSaveRef = useRef<boolean>(false);
 
     // Load cart from Supabase when user changes
     useEffect(() => {
+        let active = true;
+
         const loadCart = async () => {
             if (!user) {
-                setCart([]); // Clear cart for unlogged users
+                loadedUserIdRef.current = null;
+                setCart([]);
                 return;
             }
 
+            loadedUserIdRef.current = null;
             const { data, error } = await supabase
                 .from('carts')
                 .select('product_id, farmer_id, quantity, price')
                 .eq('buyer_id', user.id);
 
+            if (!active) return;
+
             if (error) {
                 console.error('Error loading cart:', error);
-            } else if (data) {
-                setCart(data as CartItem[]);
+            } else {
+                skipNextSaveRef.current = true;
+                setCart((data as CartItem[]) || []);
             }
+            loadedUserIdRef.current = user.id;
         };
 
         loadCart();
+
+        return () => {
+            active = false;
+        };
     }, [user]);
 
-    // Save cart to Supabase whenever it changes
+    // Save cart to Supabase only after initial load for the current user has finished
     useEffect(() => {
         const saveCart = async () => {
-            if (!user) return;
+            if (!user || loadedUserIdRef.current !== user.id) return;
 
-            // Remove existing cart items for the buyer
-            await supabase.from('carts').delete().eq('buyer_id', user.id);
+            if (skipNextSaveRef.current) {
+                skipNextSaveRef.current = false;
+                return;
+            }
 
-            // Insert new cart items
+            const { error: deleteError } = await supabase
+                .from('carts')
+                .delete()
+                .eq('buyer_id', user.id);
+            if (deleteError) {
+                console.error('Error clearing old cart items:', deleteError);
+                return;
+            }
+
             if (cart.length > 0) {
-                const items = cart.map(item => ({ ...item, buyer_id: user.id }));
+                const items = cart.map((item) => ({ ...item, buyer_id: user.id }));
                 const { error } = await supabase.from('carts').insert(items);
                 if (error) {
                     console.error('Error saving cart:', error);
@@ -67,10 +92,10 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, [cart, user]);
 
     const addToCart = (item: CartItem) => {
-        setCart(prevCart => {
-            const existingItem = prevCart.find(i => i.product_id === item.product_id);
+        setCart((prevCart) => {
+            const existingItem = prevCart.find((i) => i.product_id === item.product_id);
             if (existingItem) {
-                return prevCart.map(i =>
+                return prevCart.map((i) =>
                     i.product_id === item.product_id ? { ...i, quantity: i.quantity + item.quantity } : i
                 );
             }
@@ -79,7 +104,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const removeFromCart = (product_id: string) => {
-        setCart(prevCart => prevCart.filter(item => item.product_id !== product_id));
+        setCart((prevCart) => prevCart.filter((item) => item.product_id !== product_id));
     };
 
     const clearCart = () => {

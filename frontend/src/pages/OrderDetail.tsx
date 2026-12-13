@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../utils/supabase';
+import { API_URL } from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 import { toast } from 'react-toastify';
 import OrderTracker from '../components/OrderTracker';
@@ -20,13 +21,17 @@ interface Order {
 
 const OrderDetail: React.FC = () => {
     const { id } = useParams();
-    const { user } = useAuth();
+    const { user, loading: authLoading } = useAuth();
     const navigate = useNavigate();
     const [order, setOrder] = useState<Order | null>(null);
     const [loading, setLoading] = useState(true);
 
     const fetchOrder = async () => {
-        if (!user || !id) return;
+        if (authLoading) return;
+        if (!user || !id) {
+            setLoading(false);
+            return;
+        }
         setLoading(true);
 
         try {
@@ -37,7 +42,7 @@ const OrderDetail: React.FC = () => {
                 .single();
             if (error) throw error;
 
-            if (data.buyer_id !== user.id && data.farmer_id !== user.id) {
+            if (data.buyer_id !== user.id && data.farmer_id !== user.id && user.role !== 'Admin') {
                 throw new Error('Unauthorized: You can only view your own orders');
             }
 
@@ -68,13 +73,13 @@ const OrderDetail: React.FC = () => {
 
     useEffect(() => {
         fetchOrder();
-    }, [id, user]);
+    }, [id, user, authLoading]);
 
     const handleCancelOrder = async () => {
         if (!user || !order) return;
 
         try {
-            const response = await fetch(`http://localhost:3001/api/orders/${order.id}`, {
+            const response = await fetch(`${API_URL}/api/orders/${order.id}`, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',
@@ -99,7 +104,7 @@ const OrderDetail: React.FC = () => {
         if (!user || !order) return;
 
         try {
-            const response = await fetch(`http://localhost:3001/api/orders/${order.id}`, {
+            const response = await fetch(`${API_URL}/api/orders/${order.id}`, {
                 method: 'PUT',
                 headers: {
                     'Content-Type': 'application/json',

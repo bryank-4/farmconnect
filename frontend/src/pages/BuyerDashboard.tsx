@@ -1,19 +1,26 @@
-// frontend/src/components/BuyerDashboard.tsx
+// frontend/src/pages/BuyerDashboard.tsx
 import React, { useEffect, useState, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { supabase } from '../utils/supabase';
+import { API_URL } from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 import { toast } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
 import ProductCard from '../components/ProductCard';
+
+interface OrderProduct {
+    name: string;
+    price: number;
+    category: string;
+}
 
 interface Order {
     id: string;
     product_id: string;
     quantity: number;
     status: string;
-    products: { name: string; price: number; category: string }[];
-    billing_details: { order_amount: number };
+    products: OrderProduct | OrderProduct[] | null;
+    billing_details: { order_amount?: number } | null;
 }
 
 interface SavedItem {
@@ -51,8 +58,13 @@ interface Notification {
     unread_count: number;
 }
 
+const getOrderProduct = (products: Order['products']): OrderProduct | null => {
+    if (!products) return null;
+    return Array.isArray(products) ? products[0] ?? null : products;
+};
+
 const BuyerDashboard: React.FC = () => {
-    const { user } = useAuth();
+    const { user, loading: authLoading } = useAuth();
     const navigate = useNavigate();
     const [orders, setOrders] = useState<Order[]>([]);
     const [savedItems, setSavedItems] = useState<SavedItem[]>([]);
@@ -69,7 +81,10 @@ const BuyerDashboard: React.FC = () => {
     const [notifications, setNotifications] = useState<Notification[]>([]);
 
     const fetchData = useCallback(async () => {
-        if (!user) return;
+        if (!user) {
+            setLoading(false);
+            return;
+        }
         setLoading(true);
 
         try {
@@ -80,7 +95,7 @@ const BuyerDashboard: React.FC = () => {
                 .order('created_at', { ascending: false })
                 .limit(3);
             if (orderError) throw orderError;
-            setOrders(orderData || []);
+            setOrders((orderData as Order[]) || []);
 
             const { data: savedData, error: savedError } = await supabase
                 .from('favorites')
@@ -98,12 +113,12 @@ const BuyerDashboard: React.FC = () => {
                 if (productsError) throw productsError;
 
                 const enrichedSavedItems = savedData.map((item) => {
-                    const product = productsData.find((p) => p.id === item.product_id) || {
+                    const product = (productsData || []).find((p) => p.id === item.product_id) || {
                         id: '',
                         name: 'Unknown Product',
                         price: 0,
                         category: '',
-                        images: ['/placeholder.jpg'],
+                        images: [],
                         farmer_id: '',
                         farmer: { name: 'Unknown' },
                         farmer_name: 'Unknown',
@@ -113,19 +128,19 @@ const BuyerDashboard: React.FC = () => {
                         if (Array.isArray(product.farmer)) {
                             farmerName = product.farmer[0]?.name || 'Unknown';
                         } else {
-                            farmerName = product.farmer.name || 'Unknown';
+                            farmerName = (product.farmer as { name: string }).name || 'Unknown';
                         }
                     }
-                    const enrichedProduct = {
-                        ...product,
-                        farmer_name: farmerName,
-                    };
                     return {
                         ...item,
-                        product: enrichedProduct,
+                        product: {
+                            ...product,
+                            images: product.images || [],
+                            farmer_name: farmerName,
+                        },
                     };
                 });
-                setSavedItems(enrichedSavedItems);
+                setSavedItems(enrichedSavedItems as SavedItem[]);
             } else {
                 setSavedItems([]);
             }
@@ -137,28 +152,39 @@ const BuyerDashboard: React.FC = () => {
                 .in('status', ['Pending', 'Confirmed', 'Shipped', 'Delivered']);
             if (orderCountError) throw orderCountError;
 
-            const { data: favoriteData, error: favoriteCountError, count: favCount } = await supabase
+            const { error: favoriteCountError, count: favCount } = await supabase
                 .from('favorites')
-                .select('*', { count: 'exact' })
+                .select('*', { count: 'exact', head: true })
                 .eq('buyer_id', user.id);
             if (favoriteCountError) throw favoriteCountError;
 
             const { data: spentData, error: spentError } = await supabase
                 .from('orders')
-                .select('billing_details')
+                .select('billing_details, quantity, products(price)')
                 .eq('buyer_id', user.id)
                 .in('status', ['Confirmed', 'Shipped', 'Delivered']);
             if (spentError) throw spentError;
-            const totalSpent = spentData?.reduce((sum, order) => sum + (order.billing_details?.order_amount || 0), 0) || 0;
+
+            const totalSpent = (spentData || []).reduce((sum, order: any) => {
+                const prod = getOrderProduct(order.products);
+                const amount = Number(order.billing_details?.order_amount) || (order.quantity * Number(prod?.price || 0));
+                return sum + amount;
+            }, 0);
 
             setStats({
                 totalOrders: count || 0,
                 pendingOrders: orderCount?.filter((o) => o.status === 'Pending').length || 0,
                 savedCount: favCount || 0,
-                totalSpent: totalSpent,
+                totalSpent,
             });
 
-            const response = await fetch(`http://localhost:3001/api/products?search=${searchQuery}&category=${filters.category}&minPrice=${filters.minPrice}&maxPrice=${filters.maxPrice}`);
+            const params = new URLSearchParams();
+            if (searchQuery) params.set('search', searchQuery);
+            if (filters.category) params.set('category', filters.category);
+            if (Number.isFinite(filters.minPrice) && filters.minPrice > 0) params.set('minPrice', String(filters.minPrice));
+            if (Number.isFinite(filters.maxPrice)) params.set('maxPrice', String(filters.maxPrice));
+
+            const response = await fetch(`${API_URL}/api/products?${params.toString()}`);
             const productData = await response.json();
             if (response.ok) {
                 setProducts(productData || []);
@@ -173,14 +199,14 @@ const BuyerDashboard: React.FC = () => {
         }
     }, [user, searchQuery, filters]);
 
-    const fetchNotifications = async () => {
+    const fetchNotifications = useCallback(async () => {
         if (!user || user.role !== 'Buyer') return;
 
         const token = await supabase.auth.getSession().then(({ data }) => data.session?.access_token);
         if (!token) return;
 
         try {
-            const response = await fetch('http://localhost:3001/api/messages/unread', {
+            const response = await fetch(`${API_URL}/api/messages/unread`, {
                 headers: {
                     Authorization: `Bearer ${token}`,
                 },
@@ -192,7 +218,7 @@ const BuyerDashboard: React.FC = () => {
         } catch (error) {
             console.error('Fetch notifications error:', error);
         }
-    };
+    }, [user]);
 
     const handleNotificationClick = (notification: Notification) => {
         navigate(`/product/${notification.product_id}`, {
@@ -217,46 +243,49 @@ const BuyerDashboard: React.FC = () => {
     };
 
     useEffect(() => {
+        if (authLoading) return;
         fetchData();
         fetchNotifications();
 
+        if (!user) return;
+
         const ordersSubscription = supabase
-            .channel('orders')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'orders', filter: `buyer_id=eq.${user?.id}` }, () => fetchData())
+            .channel('buyer_orders')
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'orders', filter: `buyer_id=eq.${user.id}` }, () => fetchData())
             .subscribe();
         const favoritesSubscription = supabase
-            .channel('favorites')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'favorites', filter: `buyer_id=eq.${user?.id}` }, () => fetchData())
+            .channel('buyer_favorites')
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'favorites', filter: `buyer_id=eq.${user.id}` }, () => fetchData())
             .subscribe();
         const messagesSubscription = supabase
-            .channel('messages_notifications_dashboard')
+            .channel('buyer_messages_notifications')
             .on('postgres_changes', {
                 event: 'INSERT',
                 schema: 'public',
                 table: 'messages',
-                filter: `receiver_id=eq.${user?.id}`,
+                filter: `receiver_id=eq.${user.id}`,
             }, () => fetchNotifications())
             .on('postgres_changes', {
                 event: 'UPDATE',
                 schema: 'public',
                 table: 'messages',
-                filter: `receiver_id=eq.${user?.id}`,
+                filter: `receiver_id=eq.${user.id}`,
             }, () => fetchNotifications())
             .subscribe();
 
         return () => {
-            ordersSubscription.unsubscribe();
-            favoritesSubscription.unsubscribe();
-            messagesSubscription.unsubscribe();
+            supabase.removeChannel(ordersSubscription);
+            supabase.removeChannel(favoritesSubscription);
+            supabase.removeChannel(messagesSubscription);
         };
-    }, [user, searchQuery, filters, fetchData]);
+    }, [user, authLoading, fetchData, fetchNotifications]);
 
-    if (loading) return <div>Loading...</div>;
-    if (!user) return <div>Please log in to view your dashboard.</div>;
+    if (authLoading || loading) return <div className="p-6 text-center text-gray-600">Loading...</div>;
+    if (!user) return <div className="p-6 text-center text-gray-600">Please log in to view your dashboard.</div>;
 
     return (
         <div className="p-6">
-            <h2 className="text-2xl font-bold text-gray-800 mb-4">Welcome back, {user.name || 'Buyer One'}</h2>
+            <h2 className="text-2xl font-bold text-gray-800 mb-4">Welcome back, {user.name || 'Buyer'}</h2>
             <p className="text-gray-600 mb-6">Track your orders and discover new products.</p>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
                 <div className="bg-white p-4 rounded-lg shadow flex items-center">
@@ -264,7 +293,6 @@ const BuyerDashboard: React.FC = () => {
                     <div>
                         <p className="text-gray-600 text-sm">Total Orders</p>
                         <p className="text-lg font-semibold">{stats.totalOrders}</p>
-                        <p className="text-xs text-green-600">+5 from last month</p>
                     </div>
                 </div>
                 <div className="bg-white p-4 rounded-lg shadow flex items-center">
@@ -272,7 +300,6 @@ const BuyerDashboard: React.FC = () => {
                     <div>
                         <p className="text-gray-600 text-sm">Pending Orders</p>
                         <p className="text-lg font-semibold">{stats.pendingOrders}</p>
-                        <p className="text-xs text-yellow-600">+1 from last week</p>
                     </div>
                 </div>
                 <div className="bg-white p-4 rounded-lg shadow flex items-center">
@@ -280,7 +307,6 @@ const BuyerDashboard: React.FC = () => {
                     <div>
                         <p className="text-gray-600 text-sm">Saved Items</p>
                         <p className="text-lg font-semibold">{stats.savedCount}</p>
-                        <p className="text-xs text-red-600">+2 from last week</p>
                     </div>
                 </div>
                 <div className="bg-white p-4 rounded-lg shadow flex items-center">
@@ -288,7 +314,6 @@ const BuyerDashboard: React.FC = () => {
                     <div>
                         <p className="text-gray-600 text-sm">Total Spent</p>
                         <p className="text-lg font-semibold">KES {stats.totalSpent.toLocaleString()}</p>
-                        <p className="text-xs text-green-600">+15% from last month</p>
                     </div>
                 </div>
             </div>
@@ -299,16 +324,24 @@ const BuyerDashboard: React.FC = () => {
                         <p>No recent orders.</p>
                     ) : (
                         <ul className="space-y-2">
-                            {orders.map((order) => (
-                                <li key={order.id} className="flex justify-between items-center">
-                                    <span>
-                                        ORD{order.id.toString().padStart(3, '0')} - {order.products[0]?.name || 'Unknown'} ({order.quantity}
-                                        {order.products[0]?.category === 'Dairy' ? ' liters' : ' kg'})
-                                    </span>
-                                    <span>KES {(order.billing_details?.order_amount || (order.quantity * (order.products[0]?.price || 0))).toLocaleString()}</span>
-                                    <Link to={`/order-details/${order.id}`} className="text-green-600 hover:underline">View Details</Link>
-                                </li>
-                            ))}
+                            {orders.map((order) => {
+                                const prod = getOrderProduct(order.products);
+                                const unit = prod?.category === 'Dairy'
+                                    ? ' liters'
+                                    : prod?.category === 'Seedlings' || prod?.category === 'Poultry Eggs'
+                                        ? ' pieces'
+                                        : ' kg';
+                                const amount = Number(order.billing_details?.order_amount) || (order.quantity * Number(prod?.price || 0));
+                                return (
+                                    <li key={order.id} className="flex justify-between items-center text-sm">
+                                        <span>
+                                            ORD-{order.id.slice(0, 6)} - {prod?.name || 'Unknown'} ({order.quantity}{unit})
+                                        </span>
+                                        <span>KES {amount.toLocaleString()}</span>
+                                        <Link to={`/order-details/${order.id}`} className="text-green-600 hover:underline">View Details</Link>
+                                    </li>
+                                );
+                            })}
                         </ul>
                     )}
                 </div>
@@ -330,11 +363,17 @@ const BuyerDashboard: React.FC = () => {
                             {savedItems.map((item) => (
                                 <tr key={item.id} className="border-t">
                                     <td className="p-2 flex items-center">
-                                        <img
-                                            src={item.product.images[0] || '/placeholder.jpg'}
-                                            alt={item.product.name}
-                                            className="w-16 h-16 object-cover mr-2"
-                                        />
+                                        {item.product.images?.[0] ? (
+                                            <img
+                                                src={item.product.images[0]}
+                                                alt={item.product.name}
+                                                className="w-16 h-16 object-cover mr-2 rounded"
+                                            />
+                                        ) : (
+                                            <div className="w-16 h-16 bg-gray-200 mr-2 rounded flex items-center justify-center text-xs text-gray-500">
+                                                No Img
+                                            </div>
+                                        )}
                                         {item.product.name}
                                     </td>
                                     <td className="p-2">{item.product.farmer_name}</td>

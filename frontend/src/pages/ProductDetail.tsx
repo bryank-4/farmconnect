@@ -1,16 +1,12 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../utils/supabase';
+import { API_URL } from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 import { toast } from 'react-toastify';
 import { useCart } from '../context/CartContext';
 import { formatDistanceToNow, isToday, isYesterday, format } from 'date-fns';
 import { FaHeart, FaRegHeart } from 'react-icons/fa6';
-
-interface IconProps {
-    size?: number;
-    className?: string;
-}
 
 interface Review {
     id: string;
@@ -67,46 +63,47 @@ const ProductDetail: React.FC = () => {
         return format(date, 'MMMM d, yyyy');
     };
 
-    const fetchMessagesAndUnreadCount = async () => {
+    const fetchMessagesAndUnreadCount = useCallback(async () => {
         if (!user || !product?.farmer_id || !id) return;
         const token = await supabase.auth.getSession().then(({ data }) => data.session?.access_token);
         if (!token) return;
 
-        const response = await fetch(`http://localhost:3001/api/messages?receiver_id=${product.farmer_id}&product_id=${id}`, {
+        const response = await fetch(`${API_URL}/api/messages?receiver_id=${product.farmer_id}&product_id=${id}`, {
             headers: { 'Authorization': `Bearer ${token}` },
         });
         const messageData = await response.json();
         if (response.ok) {
             setMessages((messageData as Message[]) || []);
 
-            const unreadResponse = await fetch('http://localhost:3001/api/messages/unread', {
+            const unreadResponse = await fetch(`${API_URL}/api/messages/unread`, {
                 headers: { 'Authorization': `Bearer ${token}` },
             });
             const unreadData = await unreadResponse.json();
             if (unreadResponse.ok) {
-                const totalUnread = unreadData.total_unread || 0;
-                setUnreadCount(totalUnread);
+                setUnreadCount(unreadData.total_unread || 0);
             }
         } else {
             console.error('Fetch messages error:', messageData.error);
             setSendError(messageData.error || 'Failed to fetch messages');
         }
-    };
+    }, [user, product?.farmer_id, id]);
 
-    const markMessagesAsRead = async () => {
+    const markMessagesAsRead = useCallback(async () => {
         if (!user || !product?.farmer_id || !id) return;
-        const response = await fetch('http://localhost:3001/api/messages/mark-read', {
+        const token = await supabase.auth.getSession().then(({ data }) => data.session?.access_token);
+        if (!token) return;
+        const response = await fetch(`${API_URL}/api/messages/mark-read`, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${await supabase.auth.getSession().then(({ data }) => data.session?.access_token)}`,
+                'Authorization': `Bearer ${token}`,
             },
             body: JSON.stringify({ sender_id: product.farmer_id, product_id: id }),
         });
         if (!response.ok) {
             console.error('Mark messages as read error:', (await response.json()).error);
         }
-    };
+    }, [user, product?.farmer_id, id]);
 
     useEffect(() => {
         const fetchProductAndReviews = async () => {
@@ -120,15 +117,17 @@ const ProductDetail: React.FC = () => {
                     console.error('Fetch product error:', productError);
                     throw new Error('Failed to fetch product');
                 }
+                const farmerObj = Array.isArray(productData.farmer) ? productData.farmer[0] : productData.farmer;
                 setProduct({
                     ...productData,
-                    farmer_name: productData.farmer?.name || 'Unknown Farmer',
-                    farmer_phone: productData.farmer?.phone_number || 'Not provided',
-                    farmer_location: productData.farmer?.location || 'Not provided',
+                    images: productData.images || [],
+                    farmer_name: farmerObj?.name || 'Unknown Farmer',
+                    farmer_phone: farmerObj?.phone_number || 'Not provided',
+                    farmer_location: farmerObj?.location || 'Not provided',
                     farmer_id: productData.farmer_id || '',
                 });
 
-                const response = await fetch(`http://localhost:3001/api/reviews?product_id=${id}`);
+                const response = await fetch(`${API_URL}/api/reviews?product_id=${id}`);
                 const reviewData = await response.json();
                 if (response.ok) {
                     setReviews((reviewData as Review[]) || []);
@@ -138,13 +137,15 @@ const ProductDetail: React.FC = () => {
                 }
 
                 if (user && user.role === 'Buyer') {
+                    // Use limit(1).maybeSingle() so repeat buyers with 2+ delivered orders can still review
                     const { data: orderData, error: orderError } = await supabase
                         .from('orders')
                         .select('id')
                         .eq('buyer_id', user.id)
                         .eq('product_id', id)
                         .eq('status', 'Delivered')
-                        .single();
+                        .limit(1)
+                        .maybeSingle();
                     setCanReview(!!orderData && !orderError);
 
                     const { data: favoriteData } = await supabase
@@ -152,7 +153,8 @@ const ProductDetail: React.FC = () => {
                         .select('id')
                         .eq('buyer_id', user.id)
                         .eq('product_id', id)
-                        .single();
+                        .limit(1)
+                        .maybeSingle();
                     setIsFavorite(!!favoriteData);
                 }
             } catch (error) {
@@ -164,24 +166,29 @@ const ProductDetail: React.FC = () => {
         };
 
         fetchProductAndReviews();
+    }, [id, user]);
+
+    useEffect(() => {
         if (user && product?.farmer_id) {
             fetchMessagesAndUnreadCount();
             if (user.role === 'Buyer') markMessagesAsRead();
         }
-    }, [id, user, product?.farmer_id]);
+    }, [user, product?.farmer_id, fetchMessagesAndUnreadCount, markMessagesAsRead]);
 
     useEffect(() => {
         if (!user || !product?.farmer_id || !id) return;
 
+        // Supabase Realtime only supports a single-column filter; filter sender_id & product_id in JS
         const messageChannel = supabase.channel(`messages:${user.id}:${product.farmer_id}:${id}`);
         messageChannel
             .on('postgres_changes', {
                 event: 'INSERT',
                 schema: 'public',
                 table: 'messages',
-                filter: `sender_id=eq.${product.farmer_id},receiver_id=eq.${user.id},product_id=eq.${id}`,
+                filter: `receiver_id=eq.${user.id}`,
             }, (payload) => {
-                const newMessage: Message = {
+                if (payload.new.sender_id !== product.farmer_id || payload.new.product_id !== id) return;
+                const incoming: Message = {
                     id: payload.new.id || '',
                     sender_id: payload.new.sender_id || '',
                     receiver_id: payload.new.receiver_id || '',
@@ -192,34 +199,36 @@ const ProductDetail: React.FC = () => {
                     status: payload.new.status || 'sent',
                     product_id: id || '',
                 };
-                setMessages((prev) => [...prev, newMessage]);
+                setMessages((prev) => (prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]));
                 fetchMessagesAndUnreadCount();
             })
             .on('postgres_changes', {
                 event: 'UPDATE',
                 schema: 'public',
                 table: 'messages',
-                filter: `receiver_id=eq.${user.id},product_id=eq.${id}`,
-            }, () => {
+                filter: `receiver_id=eq.${user.id}`,
+            }, (payload) => {
+                if (payload.new.product_id !== id) return;
                 fetchMessagesAndUnreadCount();
             })
-            .subscribe((status) => console.log('Message channel subscription status:', status));
+            .subscribe();
 
         const typingChannel = supabase.channel(`typing:${user.id}:${product.farmer_id}:${id}`);
         typingChannel
             .on('broadcast', { event: 'typing' }, (payload) => {
-                if (payload.sender_id === product.farmer_id && payload.product_id === id) {
+                const data = payload.payload || payload;
+                if (data.sender_id === product.farmer_id && data.product_id === id) {
                     setIsFarmerTyping(true);
                     setTimeout(() => setIsFarmerTyping(false), 3000);
                 }
             })
-            .subscribe((status) => console.log('Typing channel subscription status:', status));
+            .subscribe();
 
         return () => {
-            messageChannel.unsubscribe();
-            typingChannel.unsubscribe();
+            supabase.removeChannel(messageChannel);
+            supabase.removeChannel(typingChannel);
         };
-    }, [user, product?.farmer_id, id, product?.farmer_name]);
+    }, [user, product?.farmer_id, id, product?.farmer_name, fetchMessagesAndUnreadCount]);
 
     useEffect(() => {
         if (chatContainerRef.current) {
@@ -230,14 +239,7 @@ const ProductDetail: React.FC = () => {
     const handleSendMessage = async () => {
         if (!user || !product?.farmer_id || !newMessage.trim() || user.role !== 'Buyer' || !id) return;
         try {
-            const typingChannel = supabase.channel(`typing:${product.farmer_id}:${user.id}:${id}`);
-            await typingChannel.send({
-                type: 'broadcast',
-                event: 'typing',
-                payload: { sender_id: user.id, product_id: id },
-            }).catch((error) => console.error('Broadcast typing error:', error));
-
-            const response = await fetch('http://localhost:3001/api/messages', {
+            const response = await fetch(`${API_URL}/api/messages`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -273,13 +275,15 @@ const ProductDetail: React.FC = () => {
         handleSendMessage();
     };
 
+    const isOutOfStock = !product || (product.stock ?? 0) <= 0;
+
     const handleOrder = () => {
         if (!user) {
             navigate('/login');
             return;
         }
-        if (!product) {
-            toast.error('Product details are not available');
+        if (!product || isOutOfStock) {
+            toast.error('This product is currently out of stock');
             return;
         }
         addToCart({
@@ -294,6 +298,10 @@ const ProductDetail: React.FC = () => {
     const handleAddToCart = () => {
         if (!product || !user) {
             toast.error('Please log in to add items to your cart');
+            return;
+        }
+        if (isOutOfStock) {
+            toast.error('This product is currently out of stock');
             return;
         }
         addToCart({
@@ -318,7 +326,7 @@ const ProductDetail: React.FC = () => {
                 throw new Error('No valid session token');
             }
 
-            const response = await fetch('http://localhost:3001/api/reviews', {
+            const response = await fetch(`${API_URL}/api/reviews`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -328,13 +336,11 @@ const ProductDetail: React.FC = () => {
                     product_id: id,
                     rating: newReview.rating,
                     comment: newReview.comment,
-                    buyer_id: user.id,
                 }),
             });
 
             if (!response.ok) {
                 const errorData = await response.json();
-                console.error('Review submit error:', errorData);
                 throw new Error(errorData.error || 'Failed to submit review');
             }
 
@@ -366,7 +372,7 @@ const ProductDetail: React.FC = () => {
         } else {
             const { error } = await supabase
                 .from('favorites')
-                .insert({ buyer_id: user.id, product_id: id });
+                .insert({ buyer_id: user.id, product_id: id, farmer_id: product?.farmer_id || null });
             if (error) {
                 toast.error(`Failed to add to favorites: ${error.message}`);
             } else {
@@ -376,20 +382,32 @@ const ProductDetail: React.FC = () => {
         }
     };
 
-    if (loading) return <div>Loading...</div>;
-    if (!product) return <div>Product not found</div>;
+    if (loading) return <div className="p-6 text-center text-gray-600">Loading...</div>;
+    if (!product) return <div className="p-6 text-center text-gray-600">Product not found</div>;
+
+    const unit = product.category === 'Dairy'
+        ? 'liters'
+        : product.category === 'Seedlings' || product.category === 'Poultry Eggs'
+            ? 'pieces'
+            : 'kg';
 
     return (
         <div className="mt-6 p-4 border rounded shadow">
             <div className="flex flex-col md:flex-row gap-4">
-                <img src={product.images[0] || '/placeholder.jpg'} alt={product.name} className="w-full md:w-1/2 h-64 object-cover rounded" />
+                {product.images?.[0] ? (
+                    <img src={product.images[0]} alt={product.name} className="w-full md:w-1/2 h-64 object-cover rounded" />
+                ) : (
+                    <div className="w-full md:w-1/2 h-64 bg-gray-200 rounded flex items-center justify-center text-gray-500">
+                        No Image Available
+                    </div>
+                )}
                 <div>
                     <h2 className="text-2xl font-bold text-primary">{product.name}</h2>
                     <p className="text-gray-600 mt-2">{product.description}</p>
                     <p className="text-primary font-bold mt-2">KSH {product.price}</p>
                     <p className="text-gray-600 mt-1">Sold by: {product.farmer_name}</p>
                     <div className="mt-4">
-                        <label className="block text-gray-700">Quantity ({product.category === 'Dairy' ? 'liters' : product.category === 'Seedlings' || product.category === 'Poultry Eggs' ? 'pieces' : 'kg'})</label>
+                        <label className="block text-gray-700">Quantity ({unit})</label>
                         <input
                             type="number"
                             value={quantity}
@@ -398,26 +416,30 @@ const ProductDetail: React.FC = () => {
                                 if (newQuantity <= (product.stock || 0)) {
                                     setQuantity(newQuantity > 0 ? newQuantity : 1);
                                 } else {
-                                    toast.error(`Maximum available stock is ${product.stock} ${product.category === 'Dairy' ? 'liters' : product.category === 'Seedlings' || product.category === 'Poultry Eggs' ? 'pieces' : 'kg'}`);
-                                    setQuantity(product.stock || 1);
+                                    toast.error(`Maximum available stock is ${product.stock} ${unit}`);
+                                    setQuantity(Math.max(1, product.stock || 1));
                                 }
                             }}
                             min="1"
-                            max={product.stock || 1}
-                            className="w-20 p-2 border rounded"
+                            max={Math.max(1, product.stock || 1)}
+                            disabled={isOutOfStock}
+                            className="w-20 p-2 border rounded disabled:bg-gray-100"
                         />
-                        <p className="text-sm text-gray-500 mt-1">Available: {product.stock} {product.category === 'Dairy' ? 'liters' : product.category === 'Seedlings' || product.category === 'Poultry Eggs' ? 'pieces' : 'kg'}</p>
+                        <p className={`text-sm mt-1 ${isOutOfStock ? 'text-red-600 font-semibold' : 'text-gray-500'}`}>
+                            {isOutOfStock ? 'Out of Stock' : `Available: ${product.stock} ${unit}`}
+                        </p>
                     </div>
                     <button
                         onClick={handleOrder}
-                        className="mt-4 bg-accent text-white px-4 py-2 rounded hover:bg-secondary"
+                        disabled={isOutOfStock}
+                        className="mt-4 bg-accent text-white px-4 py-2 rounded hover:bg-secondary disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                         Place Order with M-Pesa
                     </button>
                     <button
                         onClick={handleAddToCart}
-                        className="mt-4 bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600 ml-2"
-                        disabled={!user}
+                        className="mt-4 bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600 ml-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                        disabled={!user || isOutOfStock}
                     >
                         Add to Cart
                     </button>
@@ -458,7 +480,7 @@ const ProductDetail: React.FC = () => {
                             <p>No reviews yet.</p>
                         ) : (
                             reviews.map(review => (
-                                <div key={review.id} className="border p-4 rounded">
+                                <div key={review.id} className="border p-4 rounded mb-2">
                                     <p><strong>{review.buyer_name}</strong> - {new Date(review.created_at).toLocaleDateString()}</p>
                                     <p>Rating: {review.rating}/5</p>
                                     <p>{review.comment}</p>
@@ -515,8 +537,7 @@ const ProductDetail: React.FC = () => {
                                     const prevMessageDate = index > 0 ? new Date(messages[index - 1].created_at) : null;
                                     const showDateHeader =
                                         index === 0 ||
-                                        (prevMessageDate &&
-                                            !isSameDay(messageDate, prevMessageDate));
+                                        (prevMessageDate && !isSameDay(messageDate, prevMessageDate));
 
                                     return (
                                         <React.Fragment key={message.id}>

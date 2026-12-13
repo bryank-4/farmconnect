@@ -1,25 +1,51 @@
-import supabase from '../config/supabaseSetup.js';
+import supabase, { createAnonClient } from '../config/supabaseSetup.js';
 
-// Signup with role assignment
-async function signup(email, password, role, name, location) {
-    const { data, error } = await supabase.auth.signUp({
+const ALLOWED_SIGNUP_ROLES = ['Buyer', 'Farmer'];
+
+// Signup with strict role validation
+async function signup(email, password, role, name, location, phone_number = null) {
+    const normalizedRole = ALLOWED_SIGNUP_ROLES.includes(role) ? role : 'Buyer';
+    const anonClient = createAnonClient();
+
+    const { data, error } = await anonClient.auth.signUp({
         email,
         password,
+        options: {
+            data: {
+                role: normalizedRole,
+                name,
+                location,
+                phone_number,
+            },
+        },
     });
     if (error) throw error;
 
-    // Insert user with role
-    const { error: insertError } = await supabase
-        .from('users')
-        .insert({ id: data.user.id, email, role, name, location });
-    if (insertError) throw insertError;
+    // Ensure profile row exists in public.users (idempotent with DB trigger)
+    if (data.user) {
+        const { error: upsertError } = await supabase
+            .from('users')
+            .upsert(
+                {
+                    id: data.user.id,
+                    email,
+                    role: normalizedRole,
+                    name,
+                    location,
+                    phone_number,
+                },
+                { onConflict: 'id' }
+            );
+        if (upsertError) throw upsertError;
+    }
 
     return data;
 }
 
-// Login
+// Login using an isolated per-request client (never mutates singleton admin client)
 async function login(email, password) {
-    const { data, error } = await supabase.auth.signInWithPassword({
+    const anonClient = createAnonClient();
+    const { data, error } = await anonClient.auth.signInWithPassword({
         email,
         password,
     });
@@ -27,14 +53,16 @@ async function login(email, password) {
     return data;
 }
 
-// Get current user
-async function getCurrentUser() {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return null;
+// Get current user from Bearer JWT token
+async function getCurrentUser(token) {
+    if (!token) throw new Error('Unauthorized: No token provided');
+
+    const { data: { user }, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !user) throw new Error('Unauthorized: Invalid token');
 
     const { data: userData, error } = await supabase
         .from('users')
-        .select('id, email, role, name, location')
+        .select('id, email, role, name, location, phone_number')
         .eq('id', user.id)
         .single();
     if (error) throw error;
@@ -42,15 +70,17 @@ async function getCurrentUser() {
     return userData;
 }
 
-// Logout
-async function logout() {
-    const { error } = await supabase.auth.signOut();
+// Logout caller's session by JWT token
+async function logout(token) {
+    if (!token) return;
+    const { error } = await supabase.auth.admin.signOut(token);
     if (error) throw error;
 }
 
 // Reset Password
 async function resetPassword(email, redirectTo) {
-    const { data, error } = await supabase.auth.resetPasswordForEmail(email, {
+    const anonClient = createAnonClient();
+    const { data, error } = await anonClient.auth.resetPasswordForEmail(email, {
         redirectTo,
     });
     if (error) throw error;

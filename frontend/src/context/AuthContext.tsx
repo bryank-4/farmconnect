@@ -8,7 +8,7 @@ interface User {
     role: string;
     name: string;
     location: string;
-    token: string;
+    phone_number?: string;
 }
 
 interface AuthContextType {
@@ -24,28 +24,52 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
-        const fetchUser = async () => {
-            const { data: { user: authUser } } = await supabase.auth.getUser();
-            if (authUser) {
-                const { data } = await supabase.from('users').select('*').eq('id', authUser.id).single();
-                setUser(data || null);
+        let isMounted = true;
+
+        const loadProfile = async (userId: string) => {
+            const { data, error } = await supabase
+                .from('users')
+                .select('id, email, role, name, location, phone_number')
+                .eq('id', userId)
+                .maybeSingle();
+
+            if (!isMounted) return;
+            if (error) {
+                console.error('Error fetching user profile:', error);
+                setUser(null);
+            } else {
+                setUser((data as User) || null);
             }
-            setLoading(false);
+        };
+
+        const fetchUser = async () => {
+            try {
+                const { data: { user: authUser } } = await supabase.auth.getUser();
+                if (authUser) {
+                    await loadProfile(authUser.id);
+                } else if (isMounted) {
+                    setUser(null);
+                }
+            } finally {
+                if (isMounted) setLoading(false);
+            }
         };
 
         fetchUser();
 
-        const { data: authListener } = supabase.auth.onAuthStateChange((_, session) => {
+        const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
             if (session?.user) {
-                supabase.from('users').select('*').eq('id', session.user.id).single().then(({ data }) => {
-                    setUser(data || null);
+                loadProfile(session.user.id).finally(() => {
+                    if (isMounted) setLoading(false);
                 });
-            } else {
+            } else if (isMounted) {
                 setUser(null);
+                setLoading(false);
             }
         });
 
         return () => {
+            isMounted = false;
             authListener.subscription.unsubscribe();
         };
     }, []);

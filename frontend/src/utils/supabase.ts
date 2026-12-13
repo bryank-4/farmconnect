@@ -4,10 +4,9 @@ const supabaseUrl = process.env.REACT_APP_SUPABASE_URL;
 const supabaseAnonKey = process.env.REACT_APP_SUPABASE_ANON_KEY;
 
 if (!supabaseUrl || !supabaseAnonKey) {
-    throw new Error('Supabase URL and Anon Key must be defined in .env');
+    throw new Error('REACT_APP_SUPABASE_URL and REACT_APP_SUPABASE_ANON_KEY must be defined in frontend/.env');
 }
 
-// Client for regular user actions
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 export { supabase };
