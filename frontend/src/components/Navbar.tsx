@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
@@ -21,7 +21,7 @@ const Navbar: React.FC = () => {
     const CartIcon = FaCartShopping as React.FC<IconProps>;
     const HeartIcon = FaHeart as React.FC<IconProps>;
 
-    const fetchUnreadCount = async () => {
+    const fetchUnreadCount = useCallback(async () => {
         if (!user) return;
 
         const token = await supabase.auth.getSession().then(({ data }) => data.session?.access_token);
@@ -40,7 +40,7 @@ const Navbar: React.FC = () => {
         } catch (error) {
             console.error('Fetch unread messages count error:', error);
         }
-    };
+    }, [user]);
 
     useEffect(() => {
         fetchUnreadCount();
@@ -70,7 +70,7 @@ const Navbar: React.FC = () => {
         return () => {
             supabase.removeChannel(channel);
         };
-    }, [user]);
+    }, [user, fetchUnreadCount]);
 
     return (
         <nav className="bg-primary text-white p-4">

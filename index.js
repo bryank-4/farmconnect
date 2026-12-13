@@ -18,6 +18,9 @@ import adminRouter from './backend/routes/admin.js';
 
 const app = express();
 
+// Trust Vercel / reverse-proxy headers so express-rate-limit identifies real client IPs
+app.set('trust proxy', 1);
+
 const extractBearerToken = (req) => {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
@@ -34,10 +37,23 @@ const limiter = rateLimit({
 });
 app.use(limiter);
 
-// CORS
-const allowedOrigin = process.env.CORS_ORIGIN || 'http://localhost:3000';
+// CORS: allow configured origin, local dev, and Vercel deployment origins
+const allowedOrigins = new Set(
+    [
+        process.env.CORS_ORIGIN || 'http://localhost:3000',
+        process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : null,
+        process.env.VERCEL_BRANCH_URL ? `https://${process.env.VERCEL_BRANCH_URL}` : null,
+        process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : null,
+    ].filter(Boolean)
+);
+
 app.use(cors({
-    origin: allowedOrigin,
+    origin: (origin, callback) => {
+        if (!origin || allowedOrigins.has(origin) || (process.env.VERCEL && origin.endsWith('.vercel.app'))) {
+            return callback(null, true);
+        }
+        return callback(new Error('Not allowed by CORS'));
+    },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
@@ -153,4 +169,8 @@ app.post('/api/initiate-mpesa-payment', async (req, res) => {
 app.use('/api/admin', adminRouter);
 
 const PORT = process.env.PORT || 3001;
-app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+if (!process.env.VERCEL) {
+    app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+}
+
+export default app;

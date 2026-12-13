@@ -1,5 +1,5 @@
 // frontend/src/pages/ProductManagement.tsx
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../utils/supabase';
 import { API_URL } from '../utils/api';
@@ -42,7 +42,7 @@ const ProductManagement: React.FC = () => {
 
     const BACKEND_URL = API_URL;
 
-    const fetchProducts = async () => {
+    const fetchProducts = useCallback(async () => {
         if (!user || (user.role !== 'Farmer' && user.role !== 'Admin')) {
             setLoading(false);
             return;
@@ -72,13 +72,12 @@ const ProductManagement: React.FC = () => {
                 category: p.category || '',
             }));
             setProducts(normalizedProducts);
-            console.log('Fetched products:', normalizedProducts);
         } catch (error) {
             console.error('Fetch products error:', error);
             toast.error(`Failed to fetch products: ${(error as Error).message}`);
         }
         setLoading(false);
-    };
+    }, [user, BACKEND_URL]);
 
     const validateForm = (product: EditableProduct): boolean => {
         if (product.price <= 0) throw new Error('Price must be a positive number');
@@ -224,7 +223,7 @@ const ProductManagement: React.FC = () => {
     useEffect(() => {
         if (authLoading) return;
         fetchProducts();
-    }, [user, authLoading]);
+    }, [authLoading, fetchProducts]);
 
     if (authLoading || loading) return <div className="p-6 text-center text-gray-600">Loading...</div>;
     if (!user) return <div className="p-6 text-center text-gray-600">Please log in to manage your products.</div>;
@@ -340,6 +339,11 @@ const ProductManagement: React.FC = () => {
                                 onChange={(e) => {
                                     const file = e.target.files?.[0] || null;
                                     if (file) {
+                                        if (file.size > 4 * 1024 * 1024) {
+                                            toast.error('Image must be 4 MB or smaller');
+                                            e.target.value = '';
+                                            return;
+                                        }
                                         if (editingProduct) {
                                             setEditingProduct({ ...editingProduct, imageFile: file });
                                         } else {
