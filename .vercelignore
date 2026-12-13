@@ -1,0 +1,13 @@
+backup.sql
+*.backup.gz
+temp_auth.txt
+scripts/
+images/
+uploads/
+nctitrjdmpxpbkntmbcd/
+supabase/
+.idea/
+backend/test*.js
+frontend/build/
+node_modules/
+frontend/node_modules/

@@ -15,16 +15,16 @@ const Footer: React.FC = () => {
                         Connecting Kenyan farmers directly with buyers for fairer prices and sustainable agriculture.
                     </p>
                     <div className="flex space-x-4">
-                        <a href="#" className="hover:text-accent transition-colors duration-300">
+                        <a href="https://facebook.com" target="_blank" rel="noreferrer" aria-label="Facebook" className="hover:text-accent transition-colors duration-300">
                             <Facebook size={20} />
                         </a>
-                        <a href="#" className="hover:text-accent transition-colors duration-300">
+                        <a href="https://twitter.com" target="_blank" rel="noreferrer" aria-label="Twitter" className="hover:text-accent transition-colors duration-300">
                             <Twitter size={20} />
                         </a>
-                        <a href="#" className="hover:text-accent transition-colors duration-300">
+                        <a href="https://instagram.com" target="_blank" rel="noreferrer" aria-label="Instagram" className="hover:text-accent transition-colors duration-300">
                             <Instagram size={20} />
                         </a>
-                        <a href="#" className="hover:text-accent transition-colors duration-300">
+                        <a href="https://linkedin.com" target="_blank" rel="noreferrer" aria-label="LinkedIn" className="hover:text-accent transition-colors duration-300">
                             <Linkedin size={20} />
                         </a>
                     </div>

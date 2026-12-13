@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../utils/supabase';
 import { API_URL } from '../utils/api';
@@ -26,7 +26,7 @@ const OrderDetail: React.FC = () => {
     const [order, setOrder] = useState<Order | null>(null);
     const [loading, setLoading] = useState(true);
 
-    const fetchOrder = async () => {
+    const fetchOrder = useCallback(async () => {
         if (authLoading) return;
         if (!user || !id) {
             setLoading(false);
@@ -69,11 +69,11 @@ const OrderDetail: React.FC = () => {
         } finally {
             setLoading(false);
         }
-    };
+    }, [id, user, authLoading, navigate]);
 
     useEffect(() => {
         fetchOrder();
-    }, [id, user, authLoading]);
+    }, [fetchOrder]);
 
     const handleCancelOrder = async () => {
         if (!user || !order) return;

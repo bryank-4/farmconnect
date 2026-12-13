@@ -3,11 +3,11 @@ import supabase from '../config/supabaseSetup.js';
 import multer from 'multer';
 import { v4 as uuidv4 } from 'uuid';
 
-// Configure multer for memory storage with a 5MB image limit
+// Configure multer for memory storage (4 MB cap to stay under Vercel's 4.5 MB body limit)
 const storage = multer.memoryStorage();
 const upload = multer({
     storage,
-    limits: { fileSize: 5 * 1024 * 1024 },
+    limits: { fileSize: 4 * 1024 * 1024 },
 });
 
 const uploadMiddleware = upload.single('image');
